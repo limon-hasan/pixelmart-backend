@@ -6,6 +6,7 @@ import cookieParser from "cookie-parser";
 import { toNodeHandler } from "better-auth/node";
 import { env } from "./config/env";
 import { auth } from "./config/auth";
+import router from "./routes";
 import { globalErrorHandler, notFoundHandler } from "./middlewares/errorHandler";
 
 const app: Application = express();
@@ -65,6 +66,9 @@ app.get("/api/health", (_req: Request, res: Response) => {
         environment: env.NODE_ENV,
     });
 });
+
+// Versioned Application API Routes
+app.use("/api/v1", router);
 
 // 404 & Global Error Middlewares (সব রাউটের একদম শেষে থাকতে হবে)
 app.use(notFoundHandler);
