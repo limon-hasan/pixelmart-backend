@@ -1,6 +1,7 @@
 import { Request, Response, Router } from "express";
 import { verifyToken } from "../middlewares/auth.middleware";
 import { categoryRoutes } from "../modules/categories/category.route";
+import { productRoutes } from "../modules/products/product.route";
 import { sellerRoutes } from "../modules/sellers/seller.route";
 import { userRoutes } from "../modules/users/user.route";
 import { sendResponse } from "../utils/sendResponse";
@@ -29,6 +30,10 @@ const moduleRoutes: Array<{ path: string; route: Router }> = [
     {
         path: "/sellers",
         route: sellerRoutes,
+    },
+    {
+        path: "/products",
+        route: productRoutes,
     },
 ];
 
