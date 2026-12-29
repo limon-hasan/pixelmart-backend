@@ -1,9 +1,11 @@
-import express, { Application, Request, Response } from "express";
+import express, { Application, NextFunction, Request, Response } from "express";
 import cors from "cors";
 import helmet from "helmet";
 import morgan from "morgan";
 import cookieParser from "cookie-parser";
+import { toNodeHandler } from "better-auth/node";
 import { env } from "./config/env";
+import { auth } from "./config/auth";
 import { globalErrorHandler, notFoundHandler } from "./middlewares/errorHandler";
 
 const app: Application = express();
@@ -14,7 +16,7 @@ app.set("trust proxy", 1);
 // Security headers
 app.use(helmet());
 
-// CORS Configuration (একাধিক অরিজিন কমা দিয়ে .env-এ দেওয়া যাবে, যেমন localhost + Vercel URL)
+// CORS Configuration (set-auth-token হেডার এক্সপোজ করা হয়েছে যাতে ফ্রন্টএন্ড Bearer টোকেন পড়তে পারে)
 const allowedOrigins = env.CLIENT_URL.split(",").map((origin) => origin.trim());
 
 app.use(
@@ -29,6 +31,7 @@ app.use(
         credentials: true,
         methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allowedHeaders: ["Content-Type", "Authorization"],
+        exposedHeaders: ["set-auth-token"],
     })
 );
 
@@ -36,8 +39,11 @@ if (env.NODE_ENV !== "test") {
     app.use(morgan("dev"));
 }
 
-// ⚠️ Step 2-এ Better Auth হ্যান্ডলার (app.all("/api/auth/*", ...))
-// অবশ্যই express.json()-এর ঠিক আগেই এখানে বসবে!
+// Better Auth Handler (অবশ্যই express.json()-এর আগে থাকতে হবে!)
+const authHandler = toNodeHandler(auth);
+app.all("/api/auth/*", (req: Request, res: Response, next: NextFunction) => {
+    Promise.resolve(authHandler(req, res)).catch(next);
+});
 
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true, limit: "10mb" }));
