@@ -1,5 +1,6 @@
 import { Request, Response, Router } from "express";
 import { verifyToken } from "../middlewares/auth.middleware";
+import { categoryRoutes } from "../modules/categories/category.route";
 import { sendResponse } from "../utils/sendResponse";
 
 const router = Router();
@@ -13,8 +14,13 @@ router.get("/auth/me", verifyToken, (req: Request, res: Response) => {
     });
 });
 
-// ভবিষ্যতের সব ফিচার মডিউল (categories, users, products, orders...) এখানে রেজিস্টার হবে
-const moduleRoutes: Array<{ path: string; route: Router }> = [];
+// ফিচার মডিউল রাউট রেজিস্ট্রি
+const moduleRoutes: Array<{ path: string; route: Router }> = [
+    {
+        path: "/categories",
+        route: categoryRoutes,
+    },
+];
 
 moduleRoutes.forEach(({ path, route }) => {
     router.use(path, route);
