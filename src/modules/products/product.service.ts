@@ -1,14 +1,20 @@
 import crypto from "node:crypto";
-import { Types } from "mongoose";
+import { PipelineStage, Types } from "mongoose";
 import { nativeDb } from "../../config/db";
 import { StorageService, UploadedAssetResult } from "../../config/supabase";
+import { AuthenticatedUser } from "../../middlewares/auth.middleware";
 import { AppError } from "../../middlewares/errorHandler";
 import { PaginationMeta } from "../../utils/sendResponse";
 import { Category } from "../categories/category.model";
+import { User } from "../users/user.model";
 import { IProduct, Product } from "./product.model";
 import {
     CreateProductInput,
+    GetAdminProductsQuery,
+    GetPublicProductsQuery,
     GetSellerProductsQuery,
+    ModerateProductInput,
+    ToggleFeaturedInput,
     UpdateProductInput,
 } from "./product.validation";
 
@@ -38,6 +44,277 @@ const generateUniqueSlug = async (title: string): Promise<string> => {
     return `${candidate}-${crypto.randomBytes(3).toString("hex")}`;
 };
 
+// ===================== Public Explore & Product Details =====================
+
+const getPublicProducts = async (
+    query: GetPublicProductsQuery
+): Promise<{ products: unknown[]; meta: PaginationMeta }> => {
+    const {
+        search,
+        category,
+        sellerId,
+        licenseType,
+        minPrice,
+        maxPrice,
+        minRating,
+        isFeatured,
+        sortBy,
+        page,
+        limit,
+    } = query;
+
+    const baseMatch: Record<string, unknown> = { status: "approved" };
+
+    // ক্যাটাগরি ObjectId অথবা slug যেটাই আসুক, তা রিজলভ করে ফিল্টার করা
+    if (category) {
+        if (Types.ObjectId.isValid(category)) {
+            baseMatch.category = new Types.ObjectId(category);
+        } else {
+            const matchedCategory = await Category.findOne({
+                slug: category.toLowerCase(),
+                isActive: true,
+            })
+                .select("_id")
+                .lean();
+
+            if (!matchedCategory) {
+                return {
+                    products: [],
+                    meta: { page, limit, total: 0, totalPages: 0 },
+                };
+            }
+
+            baseMatch.category = matchedCategory._id;
+        }
+    }
+
+    if (sellerId) {
+        baseMatch.seller = new Types.ObjectId(sellerId);
+    }
+
+    if (licenseType) {
+        baseMatch.licenseType = licenseType;
+    }
+
+    if (typeof isFeatured === "boolean") {
+        baseMatch.isFeatured = isFeatured;
+    }
+
+    if (typeof minRating === "number") {
+        baseMatch.averageRating = { $gte: minRating };
+    }
+
+    if (search) {
+        const safeRegex = new RegExp(escapeRegex(search), "i");
+        baseMatch.$or = [
+            { title: safeRegex },
+            { shortDescription: safeRegex },
+            { tags: safeRegex },
+        ];
+    }
+
+    // discountPrice থাকলে সেটাকেই effectivePrice ধরে প্রাইস রেঞ্জ ও সর্টিং হিসাব করা
+    const priceMatch: Record<string, unknown> = {};
+    if (typeof minPrice === "number") {
+        priceMatch.$gte = minPrice;
+    }
+    if (typeof maxPrice === "number") {
+        priceMatch.$lte = maxPrice;
+    }
+
+    const sortMap: Record<GetPublicProductsQuery["sortBy"], Record<string, 1 | -1>> =
+    {
+        newest: { createdAt: -1 },
+        oldest: { createdAt: 1 },
+        price_asc: { effectivePrice: 1, createdAt: -1 },
+        price_desc: { effectivePrice: -1, createdAt: -1 },
+        popular: { totalSales: -1, averageRating: -1, createdAt: -1 },
+        top_rated: { averageRating: -1, totalReviews: -1, totalSales: -1 },
+    };
+
+    const skip = (page - 1) * limit;
+
+    const pipeline: PipelineStage[] = [
+        { $match: baseMatch },
+        {
+            $addFields: {
+                effectivePrice: { $ifNull: ["$discountPrice", "$price"] },
+            },
+        },
+        ...(Object.keys(priceMatch).length > 0
+            ? [{ $match: { effectivePrice: priceMatch } }]
+            : []),
+        // ব্লকড সেলারের প্রোডাক্ট পাবলিক এক্সপ্লোরে যেন না দেখায়
+        {
+            $lookup: {
+                from: "users",
+                localField: "seller",
+                foreignField: "_id",
+                pipeline: [
+                    { $match: { status: "active" } },
+                    {
+                        $project: {
+                            _id: 1,
+                            name: 1,
+                            image: 1,
+                            storeName: "$sellerApplication.storeName",
+                            isVerified: { $eq: ["$sellerVerification.status", "approved"] },
+                        },
+                    },
+                ],
+                as: "sellerInfo",
+            },
+        },
+        { $unwind: "$sellerInfo" },
+        {
+            $lookup: {
+                from: "categories",
+                localField: "category",
+                foreignField: "_id",
+                pipeline: [{ $project: { _id: 1, name: 1, slug: 1, icon: 1 } }],
+                as: "categoryInfo",
+            },
+        },
+        {
+            $addFields: {
+                seller: "$sellerInfo",
+                category: { $arrayElemAt: ["$categoryInfo", 0] },
+            },
+        },
+        {
+            // ⚠️ Aggregation-এ schema select: false কাজ করে না, তাই storagePath এক্সপ্লিসিটলি বাদ দেওয়া হলো
+            $project: {
+                sellerInfo: 0,
+                categoryInfo: 0,
+                "digitalAsset.storagePath": 0,
+                rejectionReason: 0,
+            },
+        },
+        {
+            $facet: {
+                items: [
+                    { $sort: sortMap[sortBy] },
+                    { $skip: skip },
+                    { $limit: limit },
+                ],
+                totalCount: [{ $count: "count" }],
+            },
+        },
+    ];
+
+    const [aggregated] = await Product.aggregate(pipeline);
+    const products: unknown[] = aggregated?.items ?? [];
+    const total: number = aggregated?.totalCount?.[0]?.count ?? 0;
+
+    return {
+        products,
+        meta: {
+            page,
+            limit,
+            total,
+            totalPages: Math.ceil(total / limit),
+        },
+    };
+};
+
+const getPublicProductDetails = async (
+    identifier: string,
+    viewer?: AuthenticatedUser
+) => {
+    const filter = Types.ObjectId.isValid(identifier)
+        ? { _id: new Types.ObjectId(identifier) }
+        : { slug: identifier.toLowerCase() };
+
+    const product = await Product.findOne(filter)
+        .populate("category", "name slug icon")
+        .populate(
+            "seller",
+            "name image bio status sellerApplication.storeName sellerApplication.expertise sellerVerification.status"
+        )
+        .lean();
+
+    if (!product) {
+        throw new AppError(404, "Product not found.");
+    }
+
+    const populatedSeller = product.seller as unknown as {
+        _id?: Types.ObjectId;
+        status?: string;
+        name?: string;
+        image?: string;
+        bio?: string;
+        sellerApplication?: { storeName?: string; expertise?: string };
+        sellerVerification?: { status?: string };
+    } | null;
+
+    const sellerIdStr = populatedSeller?._id?.toString() ?? "";
+    const isOwner = Boolean(viewer && viewer.id === sellerIdStr);
+    const isAdmin = viewer?.role === "admin";
+
+    // অ-অ্যাপ্রুভড প্রোডাক্ট বা ব্লকড সেলারের প্রোডাক্ট শুধু ওনার বা অ্যাডমিন দেখতে পারবে
+    if (
+        (product.status !== "approved" || populatedSeller?.status === "blocked") &&
+        !isOwner &&
+        !isAdmin
+    ) {
+        throw new AppError(404, "Product not found or unavailable.");
+    }
+
+    const categoryId =
+        (product.category as unknown as { _id?: Types.ObjectId })?._id ??
+        product.category;
+
+    const [relatedProducts, wishlistMatch, paidOrder] = await Promise.all([
+        Product.find({
+            _id: { $ne: product._id },
+            category: categoryId,
+            status: "approved",
+        })
+            .select(
+                "title slug shortDescription price discountPrice thumbnail averageRating totalReviews totalSales licenseType"
+            )
+            .populate("category", "name slug")
+            .sort({ totalSales: -1, averageRating: -1 })
+            .limit(4)
+            .lean(),
+        viewer
+            ? User.exists({ _id: viewer._id, wishlist: product._id })
+            : Promise.resolve(null),
+        viewer
+            ? nativeDb.collection("orders").findOne(
+                {
+                    buyer: viewer._id,
+                    product: product._id,
+                    paymentStatus: "paid",
+                },
+                { projection: { _id: 1 } }
+            )
+            : Promise.resolve(null),
+    ]);
+
+    return {
+        ...product,
+        effectivePrice: product.discountPrice ?? product.price,
+        seller: populatedSeller
+            ? {
+                _id: populatedSeller._id,
+                name: populatedSeller.name,
+                image: populatedSeller.image,
+                bio: populatedSeller.bio,
+                storeName: populatedSeller.sellerApplication?.storeName ?? "",
+                expertise: populatedSeller.sellerApplication?.expertise ?? "",
+                isVerified: populatedSeller.sellerVerification?.status === "approved",
+            }
+            : null,
+        viewerContext: {
+            isOwner,
+            isWishlisted: Boolean(wishlistMatch),
+            hasPurchased: Boolean(paidOrder),
+        },
+        relatedProducts,
+    };
+};
+
 // ===================== Seller Product CRUD =====================
 
 const createProduct = async (
@@ -52,7 +329,6 @@ const createProduct = async (
         );
     }
 
-    // ক্যাটাগরিটি আছে এবং অ্যাক্টিভ কি না যাচাই
     const categoryExists = await Category.findOne({
         _id: payload.category,
         isActive: true,
@@ -66,14 +342,12 @@ const createProduct = async (
 
     const slug = await generateUniqueSlug(payload.title);
 
-    // ১. আগে Supabase Private Bucket-এ ফাইল আপলোড করা
     const uploadedAsset = await StorageService.uploadPrivateAsset(
         file,
         sellerId.toString()
     );
 
     try {
-        // ২. ডেটাবেসে প্রোডাক্ট সেভ করা (ডিফল্ট status: "pending")
         const createdProduct = await Product.create({
             ...payload,
             slug,
@@ -83,12 +357,10 @@ const createProduct = async (
             rejectionReason: "",
         });
 
-        // storagePath বাদ দিয়ে ক্লিন অবজেক্ট রিটার্ন করা
         return Product.findById(createdProduct._id)
             .populate("category", "name slug")
             .lean();
     } catch (error) {
-        // Compensation/Rollback: DB রাইট ফেইল করলে Supabase থেকে অরফান ফাইল মুছে ফেলা
         await StorageService.deletePrivateAsset(uploadedAsset.storagePath);
         throw error;
     }
@@ -173,7 +445,6 @@ const updateSellerProduct = async (
         throw new AppError(404, "Product not found.");
     }
 
-    // Ownership Guard: এক সেলার যেন অন্য সেলারের প্রোডাক্ট এডিট করতে না পারে
     if (existingProduct.seller.toString() !== sellerId.toString()) {
         throw new AppError(
             403,
@@ -181,7 +452,6 @@ const updateSellerProduct = async (
         );
     }
 
-    // নতুন ক্যাটাগরি পাঠালে তা অ্যাক্টিভ কি না যাচাই
     if (payload.category) {
         const categoryExists = await Category.findOne({
             _id: payload.category,
@@ -198,7 +468,6 @@ const updateSellerProduct = async (
         }
     }
 
-    // আংশিক আপডেটের ক্ষেত্রেও discountPrice < price রুল বজায় রাখা
     const effectivePrice = payload.price ?? existingProduct.price;
     const effectiveDiscount =
         payload.discountPrice !== undefined
@@ -231,7 +500,6 @@ const updateSellerProduct = async (
         updateFields.digitalAsset = newUploadedAsset;
     }
 
-    // কোনো রিজেক্টেড প্রোডাক্ট সেলার ঠিক করে সাবমিট করলে আবার অ্যাডমিন রিভিউয়ের জন্য pending হয়ে যাবে
     if (existingProduct.status === "rejected") {
         updateFields.status = "pending";
         updateFields.rejectionReason = "";
@@ -246,7 +514,6 @@ const updateSellerProduct = async (
             .populate("category", "name slug")
             .lean();
 
-        // নতুন ফাইল সফলভাবে সেভ হলে পুরোনো ফাইল Supabase থেকে ডিলিট করে স্টোরেজ ক্লিন রাখা
         if (newUploadedAsset && oldStoragePath) {
             await StorageService.deletePrivateAsset(oldStoragePath);
         }
@@ -272,7 +539,6 @@ const deleteSellerProduct = async (
         throw new AppError(404, "Product not found.");
     }
 
-    // Ownership Guard
     if (product.seller.toString() !== sellerId.toString()) {
         throw new AppError(
             403,
@@ -280,7 +546,6 @@ const deleteSellerProduct = async (
         );
     }
 
-    // কোনো বায়ার ইতিমধ্যেই কিনে থাকলে ডিলিট ব্লক করা, যাতে বায়ারের ডাউনলোড অ্যাক্সেস নষ্ট না হয়
     const paidOrdersCount = await nativeDb
         .collection("orders")
         .countDocuments({ product: product._id, paymentStatus: "paid" });
@@ -302,10 +567,132 @@ const deleteSellerProduct = async (
     return { id: productId, title: product.title };
 };
 
+// ===================== Admin Product Moderation =====================
+
+const getAdminProducts = async (
+    query: GetAdminProductsQuery
+): Promise<{
+    products: unknown[];
+    summary: { pending: number; approved: number; rejected: number };
+    meta: PaginationMeta;
+}> => {
+    const { status, search, category, isFeatured, page, limit } = query;
+
+    const filter: Record<string, unknown> = {};
+
+    if (status !== "all") {
+        filter.status = status;
+    }
+
+    if (category) {
+        filter.category = new Types.ObjectId(category);
+    }
+
+    if (typeof isFeatured === "boolean") {
+        filter.isFeatured = isFeatured;
+    }
+
+    if (search) {
+        const safeRegex = new RegExp(escapeRegex(search), "i");
+        filter.$or = [{ title: safeRegex }, { tags: safeRegex }];
+    }
+
+    const skip = (page - 1) * limit;
+
+    const [products, total, statusBuckets] = await Promise.all([
+        Product.find(filter)
+            .populate("category", "name slug")
+            .populate("seller", "name email sellerApplication.storeName status")
+            .sort({ createdAt: -1 })
+            .skip(skip)
+            .limit(limit)
+            .lean(),
+        Product.countDocuments(filter),
+        Product.aggregate([
+            { $group: { _id: "$status", count: { $sum: 1 } } },
+        ]),
+    ]);
+
+    const summary = { pending: 0, approved: 0, rejected: 0 };
+    for (const bucket of statusBuckets as Array<{ _id: string; count: number }>) {
+        if (bucket._id === "pending") summary.pending = bucket.count;
+        if (bucket._id === "approved") summary.approved = bucket.count;
+        if (bucket._id === "rejected") summary.rejected = bucket.count;
+    }
+
+    return {
+        products,
+        summary,
+        meta: {
+            page,
+            limit,
+            total,
+            totalPages: Math.ceil(total / limit),
+        },
+    };
+};
+
+const moderateProduct = async (
+    productId: string,
+    payload: ModerateProductInput
+) => {
+    const product = await Product.findById(productId);
+    if (!product) {
+        throw new AppError(404, "Product not found.");
+    }
+
+    if (payload.action === "approve") {
+        product.status = "approved";
+        product.rejectionReason = "";
+    } else {
+        product.status = "rejected";
+        product.rejectionReason = payload.rejectionReason || "";
+        product.isFeatured = false; // রিজেক্টেড প্রোডাক্ট কখনোই Featured থাকতে পারবে না
+    }
+
+    await product.save();
+
+    return Product.findById(product._id)
+        .populate("category", "name slug")
+        .populate("seller", "name email sellerApplication.storeName")
+        .lean();
+};
+
+const toggleFeaturedProduct = async (
+    productId: string,
+    payload: ToggleFeaturedInput
+) => {
+    const product = await Product.findById(productId);
+    if (!product) {
+        throw new AppError(404, "Product not found.");
+    }
+
+    if (payload.isFeatured && product.status !== "approved") {
+        throw new AppError(
+            400,
+            "Only approved products can be marked as featured."
+        );
+    }
+
+    product.isFeatured = payload.isFeatured;
+    await product.save();
+
+    return {
+        id: product._id.toString(),
+        title: product.title,
+        isFeatured: product.isFeatured,
+    };
+};
+
 export const ProductService = {
+    getPublicProducts,
+    getPublicProductDetails,
     createProduct,
     getSellerProducts,
     getSellerProductById,
     updateSellerProduct,
     deleteSellerProduct,
+    getAdminProducts,
+    moderateProduct,
+    toggleFeaturedProduct,
 };
