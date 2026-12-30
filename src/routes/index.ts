@@ -1,5 +1,6 @@
 import { Request, Response, Router } from "express";
 import { verifyToken } from "../middlewares/auth.middleware";
+import { analyticsRoutes } from "../modules/analytics/analytics.route";
 import { categoryRoutes } from "../modules/categories/category.route";
 import { orderRoutes } from "../modules/orders/order.route";
 import { paymentRoutes } from "../modules/payments/payment.route";
@@ -49,6 +50,10 @@ const moduleRoutes: Array<{ path: string; route: Router }> = [
     {
         path: "/reviews",
         route: reviewRoutes,
+    },
+    {
+        path: "/analytics",
+        route: analyticsRoutes,
     },
 ];
 
