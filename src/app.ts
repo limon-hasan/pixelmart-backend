@@ -6,6 +6,7 @@ import cookieParser from "cookie-parser";
 import { toNodeHandler } from "better-auth/node";
 import { env } from "./config/env";
 import { auth } from "./config/auth";
+import { OrderController } from "./modules/orders/order.controller";
 import router from "./routes";
 import { globalErrorHandler, notFoundHandler } from "./middlewares/errorHandler";
 
@@ -45,6 +46,13 @@ const authHandler = toNodeHandler(auth);
 app.all("/api/auth/*", (req: Request, res: Response, next: NextFunction) => {
     Promise.resolve(authHandler(req, res)).catch(next);
 });
+
+// Stripe Webhook Handler (Signature verify করতে Raw Buffer লাগে, তাই express.json()-এর আগে মাউন্ট করা হলো)
+app.post(
+    "/api/v1/orders/webhook",
+    express.raw({ type: "application/json" }),
+    OrderController.handleStripeWebhook
+);
 
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true, limit: "10mb" }));

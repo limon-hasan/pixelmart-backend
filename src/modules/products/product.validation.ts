@@ -386,8 +386,7 @@ export const toggleFeaturedValidation = {
 export type CreateProductInput = z.infer<typeof createProductBodySchema>;
 export type UpdateProductInput = z.infer<typeof updateProductBodySchema>;
 export type GetSellerProductsQuery = z.infer<
-    typeof getSellerProductsQuerySchema
->;
+    typeof getSellerProductsQuerySchema>;
 export type GetPublicProductsQuery = z.infer<
     typeof getPublicProductsQuerySchema
 >;
