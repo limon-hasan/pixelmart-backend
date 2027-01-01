@@ -3,7 +3,7 @@ import { env } from "./env";
 
 let geminiClient: GoogleGenAI | null = null;
 
-export const GEMINI_MODEL = "gemini-2.5-flash";
+export const GEMINI_MODEL = "gemini-3.5-flash-lite";
 
 /**
  * GEMINI_API_KEY কনফিগার করা না থাকলে ক্র্যাশ না করে null রিটার্ন করে,
@@ -25,3 +25,4 @@ export const getGeminiClient = (): GoogleGenAI | null => {
 
     return geminiClient;
 };
+
