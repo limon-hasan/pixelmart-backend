@@ -1,4 +1,4 @@
-import { GoogleGenAI } from "@google/genai";
+﻿import { GoogleGenAI } from "@google/genai";
 import { env } from "./env";
 
 let geminiClient: GoogleGenAI | null = null;
@@ -17,7 +17,10 @@ export const getGeminiClient = (): GoogleGenAI | null => {
     }
 
     if (!geminiClient) {
-        geminiClient = new GoogleGenAI({ apiKey });
+        const isVertexExpressKey = apiKey.startsWith("AQ.");
+        geminiClient = new GoogleGenAI(
+            isVertexExpressKey ? { vertexai: true, apiKey } : { apiKey }
+        );
     }
 
     return geminiClient;
