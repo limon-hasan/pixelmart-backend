@@ -17,12 +17,8 @@ export const getGeminiClient = (): GoogleGenAI | null => {
     }
 
     if (!geminiClient) {
-        const isVertexExpressKey = apiKey.startsWith("AQ.");
-        geminiClient = new GoogleGenAI(
-            isVertexExpressKey ? { vertexai: true, apiKey } : { apiKey }
-        );
+        geminiClient = new GoogleGenAI({ apiKey });
     }
 
     return geminiClient;
 };
-
